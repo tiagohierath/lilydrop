@@ -111,6 +111,29 @@ def utc_label(timestamp: float | None) -> str:
     return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
+def content_disposition(filename: str, *, inline: bool = False) -> str:
+    """Build a safe Content-Disposition value for an untrusted filename."""
+    cleaned = "".join(
+        "_" if ord(character) < 0x20 or ord(character) == 0x7F else character
+        for character in filename
+    ).replace("/", "_").replace("\\", "_")
+    cleaned = cleaned or "download"
+    ascii_name = cleaned.encode("ascii", "replace").decode("ascii").replace('"', "'")
+    encoded_name = quote(cleaned, safe="!#$&+-.^_`|~")
+    disposition = "inline" if inline else "attachment"
+    return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded_name}"
+
+
+def javascript_string(value: str) -> str:
+    """Serialize a string without allowing it to terminate an inline script."""
+    return (
+        json.dumps(value)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
 def share_status(share: dict) -> str:
     if share.get("revoked_at") is not None:
         return "revoked"
@@ -421,13 +444,11 @@ def send_download(handler: BaseHTTPRequestHandler, file_path: Path, filename: st
             handler.send_error(416)
             return
         status = 206
-    safe_name = filename.replace("\\", "_").replace('"', "'")
     handler.send_response(status)
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(end - start + 1))
     handler.send_header("Accept-Ranges", "bytes")
-    disposition = "inline" if inline else "attachment"
-    handler.send_header("Content-Disposition", f'{disposition}; filename="{safe_name}"')
+    handler.send_header("Content-Disposition", content_disposition(filename, inline=inline))
     handler.send_header("Cache-Control", "private, no-store")
     if status == 206:
         handler.send_header("Content-Range", f"bytes {start}-{end}/{size}")
@@ -513,7 +534,7 @@ def serve_command(args: argparse.Namespace) -> None:
             scheme = self.headers.get("X-Forwarded-Proto", "https").split(",")[0].strip()
             host = self.headers.get("Host", "files.navylily.tv")
             command = f"curl -fL -C - {shlex.quote(f'{scheme}://{host}{download_path}')} -o {shlex.quote(name)}"
-            body = f"""<section class="hero"><div class="orb"><img src="/lilydrop-folder-chrome-isometric.png" alt=""></div><p class="kicker">LILYDROP</p><h1>Download files</h1><div class="card"><div class="file-row"><div class="file-name"><strong>{html.escape(name)}</strong><span>{file_count} files · {human_size(package_size)}</span></div></div><div class="details"><div><span>PROJECT</span><strong>{html.escape(display_project)}</strong></div><div><span>EXPIRES</span><strong>{utc_label(share.get('expires_at'))}</strong></div></div><div class="actions"><a class="download" href="{html.escape(download_path, quote=True)}">Download <span>↗</span></a><button id="copy" type="button">Copy command</button></div><div class="command"><span>MORE INFO</span><code>{html.escape(command)}</code><button id="copy-inline" type="button">⧉</button></div></div><p id="status" role="status"></p><p class="fine-print">Resume supported · expires {utc_label(share.get('expires_at'))}</p></section><script>const command={json.dumps(command)};async function copy(){{await navigator.clipboard.writeText(command);document.querySelector('#status').textContent='Copied';document.querySelector('#copy').textContent='Copied';}}document.querySelector('#copy').onclick=copy;document.querySelector('#copy-inline').onclick=copy;</script>"""
+            body = f"""<section class="hero"><div class="orb"><img src="/lilydrop-folder-chrome-isometric.png" alt=""></div><p class="kicker">LILYDROP</p><h1>Download files</h1><div class="card"><div class="file-row"><div class="file-name"><strong>{html.escape(name)}</strong><span>{file_count} files · {human_size(package_size)}</span></div></div><div class="details"><div><span>PROJECT</span><strong>{html.escape(display_project)}</strong></div><div><span>EXPIRES</span><strong>{utc_label(share.get('expires_at'))}</strong></div></div><div class="actions"><a class="download" href="{html.escape(download_path, quote=True)}">Download <span>↗</span></a><button id="copy" type="button">Copy agent command</button></div><div class="command"><span>MORE INFO</span><code>{html.escape(command)}</code><button id="copy-inline" type="button">⧉</button></div></div><p id="status" role="status"></p><p class="fine-print">Resume supported · expires {utc_label(share.get('expires_at'))}</p></section><script>const command={javascript_string(command)};async function copy(){{try{{await navigator.clipboard.writeText(command);document.querySelector('#status').textContent='Copied';document.querySelector('#copy').textContent='Copied';}}catch{{document.querySelector('#status').textContent='Copy failed; select the command manually';}}}}document.querySelector('#copy').onclick=copy;document.querySelector('#copy-inline').onclick=copy;</script>"""
             description = f"{file_count} files · {human_size(package_size)} · Available until {utc_label(share.get('expires_at'))}."
             image_url = f"{scheme}://{host}{base_path}/preview.jpg" if has_preview else ""
             if has_preview:

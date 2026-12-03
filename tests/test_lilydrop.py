@@ -9,7 +9,7 @@ from argparse import Namespace
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch, Mock
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 import lilydrop
@@ -151,6 +151,15 @@ class LilydropTest(unittest.TestCase):
                 self.assertEqual(response.read(), cover.read_bytes())
             with urlopen(url + "/delivery.tar.gz") as response:
                 self.assertEqual(response.read(), b"archive")
+            with urlopen(Request(url + "/delivery.tar.gz", headers={"Range": "bytes=1-3"})) as response:
+                self.assertEqual(response.status, 206)
+                self.assertEqual(response.headers["Content-Range"], "bytes 1-3/7")
+                self.assertEqual(response.read(), b"rch")
+            with urlopen(Request(url, headers={"Host": "evil.example</script><script>alert(1)</script>"})) as response:
+                body = response.read().decode()
+                self.assertIn("Copy agent command", body)
+                self.assertIn(r"\u003c/script\u003e", body)
+                self.assertNotIn("</script><script>alert(1)</script>", body)
             with self.assertRaises(HTTPError) as error:
                 urlopen(url.replace("test-token", "wrong") + "/preview.jpg")
             self.assertEqual(error.exception.code, 404)
@@ -164,6 +173,13 @@ class LilydropTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join()
+
+    def test_content_disposition_sanitizes_filename_and_supports_unicode(self):
+        header = lilydrop.content_disposition('résumé"\r\nX-Injected: yes.zip')
+        self.assertNotIn("\r", header)
+        self.assertNotIn("\n", header)
+        self.assertNotIn("\nX-Injected: yes", header)
+        self.assertIn("filename*=UTF-8''r%C3%A9sum%C3%A9%22__X-Injected%3A%20yes.zip", header)
 
     def test_automatic_preview_prefers_pdf_and_preserves_cover_on_failure(self):
         root = Path(self.temp_dir.name)
